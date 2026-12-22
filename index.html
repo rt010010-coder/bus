@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>我的公車 257、652</title>
+<style>
+:root{color-scheme:light dark;--bg:#eef2f5;--card:#fff;--ink:#14263a;--mute:#5d6d7e;--line:#d5dde5;--blue:#0a5bb5;--hot:#c8321e}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1b29;--card:#182a3d;--ink:#eef4fa;--mute:#9db0c3;--line:#2c4259;--blue:#6cb1ff;--hot:#ff8a73}}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,"Noto Sans TC",sans-serif}
+main{max-width:480px;margin:auto;padding:16px}
+h1{font-size:1.4rem;margin:0}
+.mute{color:var(--mute);font-size:.875rem}
+section{background:var(--card);border-radius:12px;padding:14px;margin:12px 0;border-top:5px solid var(--blue)}
+.num{font-size:2.4rem;font-weight:800;color:var(--blue);line-height:1}
+.eta{font-size:2rem;font-weight:700;margin:8px 0;font-variant-numeric:tabular-nums}
+.soon{color:var(--hot)}
+select,input,button{font:inherit;width:100%;box-sizing:border-box;padding:10px;margin-top:8px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+button{background:var(--blue);color:var(--card);border:0;font-weight:700}
+</style>
+</head>
+<body>
+<main>
+<h1>我的公車</h1>
+<div class="mute" id="status" role="status">請先在下方輸入 TDX 金鑰</div>
+<div id="list"></div>
+<button id="refresh">立即更新</button>
+<details id="setup">
+<summary>TDX 金鑰設定</summary>
+<p class="mute">到 tdx.transportdata.tw 註冊會員，在會員中心複製 Client Id 和 Client Secret。金鑰只存在這支手機的瀏覽器。</p>
+<input id="cid" placeholder="Client Id" autocomplete="off">
+<input id="sec" type="password" placeholder="Client Secret">
+<button id="save">儲存並查詢</button>
+</details>
+</main>
+<script>
+const ROUTES=['257','652'], API='https://tdx.transportdata.tw/api/basic/v2/Bus/';
+const $=id=>document.getElementById(id);
+const store={get(k){try{return localStorage.getItem(k)||''}catch{return ''}},set(k,v){try{localStorage.setItem(k,v)}catch{}}};
+let token='',expires=0,stops={},etas={},updated=0,busy=false;
+$('cid').value=store.get('cid');$('sec').value=store.get('sec');
+
+async function getToken(){
+  if(token&&Date.now()<expires)return;
+  const r=await fetch('https://tdx.transportdata.tw/auth/realms/TDXConnect/protocol/openid-connect/token',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:new URLSearchParams({grant_type:'client_credentials',client_id:$('cid').value.trim(),client_secret:$('sec').value.trim()}).toString()});
+  if(!r.ok)throw Error('金鑰無法登入，請檢查後重新儲存');
+  const j=await r.json();token=j.access_token;expires=Date.now()+(j.expires_in-60)*1000;
+}
+async function get(path){
+  const r=await fetch(API+path+'?%24format=JSON',{headers:{authorization:'Bearer '+token}});
+  if(!r.ok)throw Error(r.status==429?'查詢太頻繁，請稍候一分鐘':'讀取失敗（'+r.status+'）');
+  return r.json();
+}
+function el(tag,text,cls){const e=document.createElement(tag);e.textContent=text;if(cls)e.className=cls;return e}
+function build(route,data){
+  const box=el('section','');box.append(el('div',route,'num'));
+  const dir=el('select',''),stop=el('select',''),eta=el('div','','eta');
+  dir.setAttribute('aria-label',route+' 方向');stop.setAttribute('aria-label',route+' 上車站');
+  const list=data.filter(d=>d.RouteName.Zh_tw===route);
+  list.forEach((d,i)=>dir.add(new Option('往 '+d.Stops.at(-1).StopName.Zh_tw,i)));
+  dir.value=store.get('dir'+route)||0;if(dir.selectedIndex<0)dir.selectedIndex=0;
+  const fill=()=>{
+    const d=list[dir.value];stop.length=0;
+    d.Stops.forEach(s=>stop.add(new Option(s.StopName.Zh_tw,s.StopUID)));
+    stop.value=store.get('stop'+route+d.Direction);if(stop.selectedIndex<0)stop.selectedIndex=0;
+  };
+  dir.onchange=()=>{store.set('dir'+route,dir.value);fill();render()};
+  stop.onchange=()=>{store.set('stop'+route+list[dir.value].Direction,stop.value);render()};
+  if(!list.length){box.append(el('p','查不到這條路線'));return $('list').append(box)}
+  fill();box.append(dir,stop,eta);$('list').append(box);
+  stops[route]={list,dir,stop,eta};
+}
+function render(){
+  const age=Math.floor((Date.now()-updated)/1000);
+  for(const route in stops){
+    const s=stops[route],d=s.list[s.dir.value];
+    const x=(etas[route]||[]).find(e=>e.RouteName.Zh_tw===route&&e.StopUID===s.stop.value&&e.Direction===d.Direction);
+    let t='暫無資料',soon=false;
+    if(age>120)t='資料過舊，請更新';
+    else if(x&&x.EstimateTime!=null&&(x.StopStatus===0||x.StopStatus===1)){
+      const left=Math.max(0,x.EstimateTime-age);soon=left<180;
+      t=left<60?'即將進站':Math.floor(left/60)+' 分 '+String(left%60).padStart(2,'0')+' 秒';
+      if(x.StopStatus===1)t='預計 '+t+' 後（尚未發車）';
+    }else if(x)t=['暫無預估','尚未發車','交管不停靠','末班車已過','今日未營運'][x.StopStatus]||t;
+    s.eta.textContent=t;s.eta.classList.toggle('soon',soon);
+  }
+  if(updated)$('status').textContent=age+' 秒前更新';
+}
+async function load(){
+  if(busy)return;
+  if(!$('cid').value||!$('sec').value){$('setup').open=true;return}
+  busy=true;
+  try{
+    await getToken();
+    for(const r of ROUTES)if(!stops[r])build(r,await get('StopOfRoute/City/Taipei/'+r));
+    for(const r of ROUTES)etas[r]=await get('EstimatedTimeOfArrival/City/Taipei/'+r);
+    updated=Date.now();render();
+  }catch(e){$('status').textContent=e instanceof TypeError||e.name==='DataCloneError'?'連不到 TDX。請用 Safari 或 Chrome 開啟網頁版，並檢查網路':e.message}
+  busy=false;
+}
+$('save').onclick=()=>{store.set('cid',$('cid').value.trim());store.set('sec',$('sec').value.trim());token='';$('setup').open=false;load()};
+$('refresh').onclick=load;
+setInterval(()=>{if(updated)render()},1000);
+setInterval(()=>{if(!document.hidden)load()},30000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)load()});
+load();
+</script>
+</body>
+</html>
